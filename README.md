@@ -19,7 +19,7 @@ Reproducible 2D sparse-angle tomography inverse-problem lab comparing Filtered B
 
 ## Mechanism tested
 
-When a learned reconstructor is trained on smooth defect-free phantoms, it produces clean backgrounds on underdetermined sinograms (12 projection angles, 384 measurements for 1,024 unknowns) while silently attenuating a rare localized physical defect (`71.2%` recovery vs `93.9%` for TV). Checking the forward-operator residual `||A x_hat - y||_2 / ||y||_2` against the sensor noise floor (`0.0462` vs `0.0190`) catches the missing physical signal even when visual smoothness looks clean.
+When a learned reconstructor is trained on smooth defect-free phantoms, it produces clean backgrounds on underdetermined sinograms (12 projection angles, 384 measurements for 1,024 unknowns) while silently attenuating a rare localized physical defect (`6.1%` contrast recovery vs `37.5%` for TV, defect mean minus the surrounding-ring mean, divided by the true defect mean). Checking the forward-operator residual `||A x_hat - y||_2 / ||y||_2` against the sensor noise floor (`0.0462` vs `0.0190`) catches the missing physical signal even when visual smoothness looks clean.
 
 ## Run locally
 

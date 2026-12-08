@@ -9,29 +9,29 @@
   "methods": [
     {
       "name": "FBP (classical)",
-      "psnr_db": 21.33,
-      "defect_recovery": 1.151,
-      "measurement_residual_rel": 0.117,
+      "psnr_db": 21.21,
+      "defect_recovery": 0.522,
+      "measurement_residual_rel": 0.1195,
       "physics_gate_passed": false
     },
     {
       "name": "Learned prior (no gate)",
       "psnr_db": 24.14,
-      "defect_recovery": 0.712,
+      "defect_recovery": 0.061,
       "measurement_residual_rel": 0.0462,
       "physics_gate_passed": false
     },
     {
       "name": "TV inversion",
       "psnr_db": 29.21,
-      "defect_recovery": 0.939,
+      "defect_recovery": 0.375,
       "measurement_residual_rel": 0.019,
       "physics_gate_passed": true
     },
     {
       "name": "Learned + physics gate",
       "psnr_db": 29.2,
-      "defect_recovery": 0.939,
+      "defect_recovery": 0.375,
       "measurement_residual_rel": 0.019,
       "physics_gate_passed": true
     }

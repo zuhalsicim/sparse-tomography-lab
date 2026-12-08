@@ -1,10 +1,11 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 from matplotlib.axes import Axes
 
 import sparse_tomography
-from sparse_tomography import MethodMetrics, format_panel_title, run_benchmark
+from sparse_tomography import MethodMetrics, evaluate_method, format_panel_title, run_benchmark
 
 
 def test_physics_gate_catches_defect_erasure(tmp_path: Path) -> None:
@@ -17,11 +18,43 @@ def test_physics_gate_catches_defect_erasure(tmp_path: Path) -> None:
     assert not learned.physics_gate_passed
     assert learned.defect_recovery < tv.defect_recovery
 
-    # Both physics-consistent solvers pass the measurement residual gate and recover the defect
+    # Both physics-consistent solvers pass the measurement residual gate and recover contrast
     assert tv.physics_gate_passed
     assert gated.physics_gate_passed
-    assert gated.defect_recovery > 0.75
+    assert gated.defect_recovery > learned.defect_recovery
+    assert tv.defect_recovery > learned.defect_recovery + 0.2
     assert (tmp_path / "tomography_comparison.png").exists()
+
+
+def test_defect_recovery_subtracts_surrounding_ring() -> None:
+    """A bright ring changes the number; defect mean over true defect mean would not."""
+    n = 11
+    defect = np.zeros((n, n), dtype=bool)
+    defect[4:7, 4:7] = True
+    x_true = np.zeros((n, n))
+    x_true[defect] = 4.0
+    x_hat = x_true.copy()
+    ring = sparse_tomography.surrounding_ring(defect)
+    assert ring.any()
+    assert not np.any(ring & defect)
+    assert int(ring.sum()) < n * n - int(defect.sum())
+    x_hat[ring] = 1.0
+
+    metrics = evaluate_method(
+        "known phantom",
+        x_hat,
+        x_true,
+        defect,
+        np.eye(n * n),
+        x_true.ravel(),
+        1.0,
+    )
+    without_ring = float(x_hat[defect].mean()) / float(x_true[defect].mean())
+    with_ring = (float(x_hat[defect].mean()) - float(x_hat[ring].mean())) / float(x_true[defect].mean())
+    assert without_ring == pytest.approx(1.0)
+    assert with_ring == pytest.approx(0.75)
+    assert metrics.defect_recovery == pytest.approx(round(with_ring, 3))
+    assert metrics.defect_recovery != pytest.approx(without_ring)
 
 
 def test_format_panel_title_reflects_physics_gate_status() -> None:

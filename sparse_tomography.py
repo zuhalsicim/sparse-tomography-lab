@@ -27,6 +27,8 @@ import matplotlib.pyplot as plt
 
 # One intensity ceiling for FBP clipping, the learned reconstructor, and TV bounds.
 INTENSITY_CEILING = 1.5
+# Chebyshev radius, in pixels, of the ring around a defect used for contrast recovery.
+SURROUNDING_RING_MARGIN = 1
 
 
 def build_radon_matrix(n: int = 32, n_angles: int = 12, samples_per_ray: int = 48) -> np.ndarray:
@@ -222,6 +224,20 @@ class MethodMetrics:
     physics_gate_passed: bool
 
 
+def surrounding_ring(defect_mask: np.ndarray) -> np.ndarray:
+    """Pixels outside the defect mask and within SURROUNDING_RING_MARGIN of it."""
+    mask = np.asarray(defect_mask, dtype=bool)
+    defect_y, defect_x = np.nonzero(mask)
+    if defect_y.size == 0:
+        return np.zeros(mask.shape, dtype=bool)
+    yy, xx = np.ogrid[: mask.shape[0], : mask.shape[1]]
+    distance = np.maximum(
+        np.abs(yy[:, :, None] - defect_y),
+        np.abs(xx[:, :, None] - defect_x),
+    ).min(axis=2)
+    return (distance > 0) & (distance <= SURROUNDING_RING_MARGIN)
+
+
 def evaluate_method(
     name: str,
     x_hat: np.ndarray,
@@ -237,7 +253,9 @@ def evaluate_method(
     # Local defect contrast recovery (defect mean minus surrounding ring mean, normalized)
     true_defect_val = float(x_true[defect_mask].mean())
     rec_defect_val = float(x_hat[defect_mask].mean())
-    defect_recovery = rec_defect_val / max(true_defect_val, 1e-8)
+    ring = surrounding_ring(defect_mask)
+    ring_mean = float(x_hat[ring].mean()) if np.any(ring) else 0.0
+    defect_recovery = (rec_defect_val - ring_mean) / max(true_defect_val, 1e-8)
 
     rel_res = float(np.linalg.norm(A @ x_hat.ravel() - y) / np.linalg.norm(y))
     return MethodMetrics(
