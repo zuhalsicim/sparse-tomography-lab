@@ -58,7 +58,7 @@ class NullSpaceDiagnostic:
     """Orthogonal decomposition of ``delta = x_hat - x_ref`` into row(A) and ker(A)."""
 
     delta_image_l2: float
-    delta_image_rel: float
+    delta_image_rel: float | None
     delta_sinogram_l2: float
     delta_sinogram_rel: float
     measured_component_l2: float
@@ -119,11 +119,17 @@ class AuditResult:
         }
 
 
+def _require_finite(arr: np.ndarray, label: str) -> None:
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{label} must contain only finite values.")
+
+
 def build_operator_subspace(A: np.ndarray, rcond: float = 1e-10) -> OperatorSubspace:
     """Compute an orthonormal basis for the measured row space ``row(A) = ker(A)^perp``."""
     matrix = np.asarray(A, dtype=np.float64)
     if matrix.ndim != 2 or matrix.shape[0] == 0 or matrix.shape[1] == 0:
         raise ValueError("Forward operator A must be a non-empty 2D array.")
+    _require_finite(matrix, "Forward operator A")
     if not math.isfinite(rcond) or rcond < 0.0:
         raise ValueError("rcond must be a finite non-negative float.")
 
@@ -161,6 +167,8 @@ def compute_ssim(x_hat: np.ndarray, x_ref: np.ndarray, data_range: float = 1.0) 
         raise ValueError("data_range must be a finite positive float.")
     img1 = np.asarray(x_hat, dtype=np.float64)
     img2 = np.asarray(x_ref, dtype=np.float64)
+    _require_finite(img1, "Reconstruction x_hat")
+    _require_finite(img2, "Reference x_ref")
     if img1.shape != img2.shape:
         raise ValueError(f"Shape mismatch for SSIM: {img1.shape} vs {img2.shape}.")
 
@@ -205,15 +213,23 @@ def compute_null_space_diagnostic(
     x_hat_flat = np.asarray(x_hat, dtype=np.float64).ravel()
     x_ref_flat = np.asarray(x_ref, dtype=np.float64).ravel()
     y_flat = np.asarray(y, dtype=np.float64).ravel()
+    _require_finite(x_hat_flat, "Reconstruction x_hat")
+    _require_finite(x_ref_flat, "Reference x_ref")
+    _require_finite(y_flat, "Measured sinogram y")
 
     y_l2 = float(np.linalg.norm(y_flat))
-    if y_l2 <= 0.0:
-        raise ValueError("Measured sinogram y must have non-zero L2 norm.")
+    if not math.isfinite(y_l2) or y_l2 <= 0.0:
+        raise ValueError("Measured sinogram y must have finite non-zero L2 norm.")
 
     delta = x_hat_flat - x_ref_flat
     delta_l2 = float(np.linalg.norm(delta))
     ref_l2 = float(np.linalg.norm(x_ref_flat))
-    delta_image_rel = (delta_l2 / ref_l2) if ref_l2 > 0.0 else 0.0
+    if delta_l2 == 0.0:
+        delta_image_rel: float | None = 0.0
+    elif ref_l2 > 0.0:
+        delta_image_rel = delta_l2 / ref_l2
+    else:
+        delta_image_rel = None
 
     delta_sino = subspace.A @ delta
     delta_sinogram_l2 = float(np.linalg.norm(delta_sino))
@@ -238,8 +254,9 @@ def compute_null_space_diagnostic(
         null_frac = 0.0
         visibility = 0.0
 
+    error_scale = delta_image_rel if delta_image_rel is not None else delta_l2
     hallucination_flag = bool(
-        delta_image_rel >= min_hallucination_image_rel and null_frac >= null_space_fraction_threshold
+        error_scale >= min_hallucination_image_rel and null_frac >= null_space_fraction_threshold
     )
     return NullSpaceDiagnostic(
         delta_image_l2=delta_l2,
@@ -279,6 +296,9 @@ def audit_reconstruction(
 
     if matrix.ndim != 2:
         raise ValueError("Forward operator A must be 2D.")
+    _require_finite(matrix, "Forward operator A")
+    _require_finite(x_hat_arr, "Reconstruction x_hat")
+    _require_finite(y_flat, "Measured sinogram y")
     if x_hat_arr.size != matrix.shape[1]:
         raise ValueError(
             f"Reconstruction size {x_hat_arr.size} does not match A columns {matrix.shape[1]}."
@@ -287,13 +307,15 @@ def audit_reconstruction(
         raise ValueError(f"Sinogram size {y_flat.size} does not match A rows {matrix.shape[0]}.")
 
     y_l2 = float(np.linalg.norm(y_flat))
-    if y_l2 <= 0.0:
-        raise ValueError("Measured sinogram y must have non-zero L2 norm.")
+    if not math.isfinite(y_l2) or y_l2 <= 0.0:
+        raise ValueError("Measured sinogram y must have finite non-zero L2 norm.")
 
     residual = matrix @ x_hat_arr.ravel() - y_flat
     res_l2 = float(np.linalg.norm(residual))
     res_rel = res_l2 / y_l2
     res_max = float(np.max(np.abs(residual)))
+    if not (math.isfinite(res_l2) and math.isfinite(res_rel) and math.isfinite(res_max)):
+        raise ValueError("Computed sinogram residual must be finite.")
     violation = bool(res_rel > max_sinogram_residual)
 
     psnr_db: float | None = None
@@ -304,6 +326,7 @@ def audit_reconstruction(
 
     if x_ref is not None:
         x_ref_arr = np.asarray(x_ref, dtype=np.float64)
+        _require_finite(x_ref_arr, "Reference x_ref")
         if x_ref_arr.shape != x_hat_arr.shape:
             if x_ref_arr.size != x_hat_arr.size:
                 raise ValueError(
@@ -362,13 +385,27 @@ def make_null_space_hallucination(
     relative_l2: float = 0.20,
 ) -> np.ndarray:
     """Inject a localized synthetic artifact projected strictly into ``ker(A)``."""
+    if subspace.null_dim <= 0:
+        raise ValueError("Forward operator has trivial null space for the selected grid.")
+
     n = x_ref.shape[0]
     yy, xx = np.mgrid[-1:1:complex(n), -1:1:complex(n)]
-    localized_blob = (((xx + 0.24) ** 2 + (yy - 0.30) ** 2) <= (0.16**2)).astype(np.float64)
+    radius = max(0.16, 1.5 * (2.0 / max(n - 1, 1)))
+    localized_blob = (((xx + 0.24) ** 2 + (yy - 0.30) ** 2) <= (radius**2)).astype(np.float64)
     null_perturbation = project_onto_null_space(localized_blob, subspace)
     pert_norm = float(np.linalg.norm(null_perturbation))
-    if pert_norm <= 0.0:
-        raise ValueError("Forward operator has trivial null space for the selected grid.")
+    if pert_norm <= 1e-12:
+        for idx in range(x_ref.size):
+            seed = np.zeros(x_ref.size, dtype=np.float64)
+            seed[idx] = 1.0
+            candidate = project_onto_null_space(seed.reshape(x_ref.shape), subspace)
+            cand_norm = float(np.linalg.norm(candidate))
+            if cand_norm > 1e-12:
+                null_perturbation = candidate
+                pert_norm = cand_norm
+                break
+    if pert_norm <= 1e-12:
+        raise ValueError("Could not construct a non-zero null-space perturbation for the selected grid.")
     target_norm = relative_l2 * float(np.linalg.norm(x_ref))
     return x_ref + (target_norm / pert_norm) * null_perturbation
 
@@ -532,6 +569,11 @@ def _audit_from_files(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("Could not infer square grid size n from reconstruction array.")
         n = side
 
+    if x_hat.size != n * n:
+        raise ValueError(f"Reconstruction size {x_hat.size} does not match grid {n}x{n}.")
+    if x_hat.shape != (n, n):
+        x_hat = x_hat.reshape(n, n)
+
     if args.angles is not None:
         n_angles = args.angles
     elif y.size % n == 0:
@@ -642,20 +684,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.reconstruction is not None:
         if args.sinogram is None:
             parser.error("--sinogram is required when --reconstruction is provided.")
-        report = _audit_from_files(args)
+        try:
+            report = _audit_from_files(args)
+        except ValueError as exc:
+            parser.error(str(exc))
     else:
-        report = run_audit_demo(
-            n=32 if args.n is None else args.n,
-            n_angles=12 if args.angles is None else args.angles,
-            noise_std=args.noise_std,
-            max_sinogram_residual=args.max_sinogram_residual,
-            case=args.case,
-            clean_psnr_db=args.clean_psnr_db,
-            fail_on_hallucination=args.fail_on_hallucination,
-        )
+        try:
+            report = run_audit_demo(
+                n=32 if args.n is None else args.n,
+                n_angles=12 if args.angles is None else args.angles,
+                noise_std=args.noise_std,
+                max_sinogram_residual=args.max_sinogram_residual,
+                case=args.case,
+                clean_psnr_db=args.clean_psnr_db,
+                fail_on_hallucination=args.fail_on_hallucination,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.json:
-        print(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2, allow_nan=False))
     else:
         print(_format_report_table(report))
 

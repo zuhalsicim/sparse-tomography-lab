@@ -363,3 +363,106 @@ def test_audit_without_reference_only_checks_forward_model() -> None:
     assert result.sinogram_residual_rel == pytest.approx(0.2, abs=1e-12)
     assert result.data_consistency_violation is True
     assert result.status == "FAIL_DATA_CONSISTENCY"
+
+
+def test_audit_rejects_non_finite_inputs_and_cli_fails(tmp_path: Path) -> None:
+    A = build_radon_matrix(n=16, n_angles=6)
+    x_true, _ = make_target_phantom_with_defect(n=16)
+    y_clean = A @ x_true.ravel()
+
+    x_nan = x_true.copy()
+    x_nan[0, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        consistency_audit.audit_reconstruction("nan_x", x_nan, y_clean, A, max_sinogram_residual=0.05)
+
+    y_inf = y_clean.copy()
+    y_inf[0] = np.inf
+    with pytest.raises(ValueError, match="finite"):
+        consistency_audit.audit_reconstruction("inf_y", x_true, y_inf, A, max_sinogram_residual=0.05)
+
+    x_path = tmp_path / "nan_recon.npy"
+    y_path = tmp_path / "clean_sino.npy"
+    np.save(x_path, x_nan)
+    np.save(y_path, y_clean)
+    with pytest.raises(SystemExit) as exc_nan:
+        consistency_audit.main(
+            ["--reconstruction", str(x_path), "--sinogram", str(y_path), "--max-sinogram-residual", "0.05", "--json"]
+        )
+    assert exc_nan.value.code == 2
+
+
+def test_blank_reference_small_grid_and_flat_file_ssim(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Blank (all-zero) reference distinguishes zero error from null-space artifact
+    n = 16
+    A = build_radon_matrix(n=n, n_angles=6)
+    subspace = consistency_audit.build_operator_subspace(A)
+    x_zero = np.zeros((n, n), dtype=np.float64)
+    y_nonzero = np.ones(A.shape[0], dtype=np.float64) * 0.1
+
+    zero_diag = consistency_audit.compute_null_space_diagnostic(x_zero, x_zero, y_nonzero, subspace)
+    assert zero_diag.delta_image_rel == 0.0
+    assert zero_diag.null_space_hallucination is False
+
+    seed = np.zeros((n, n), dtype=np.float64)
+    seed[n // 2, n // 2] = 1.0
+    null_vec = consistency_audit.project_onto_null_space(seed, subspace)
+    null_vec = (0.5 / float(np.linalg.norm(null_vec))) * null_vec
+    blank_artifact = consistency_audit.compute_null_space_diagnostic(null_vec, x_zero, y_nonzero, subspace)
+    assert blank_artifact.delta_image_rel is None
+    assert blank_artifact.null_space_energy_fraction == pytest.approx(1.0, abs=1e-12)
+    assert blank_artifact.null_space_hallucination is True
+
+    # 2. Small-grid null-space demo (n=8, angles=6) always finds sampled pixels
+    small_code = consistency_audit.main(
+        [
+            "--demo",
+            "--case",
+            "null_space_hallucination",
+            "--n",
+            "8",
+            "--angles",
+            "6",
+            "--noise-std",
+            "0.0",
+            "--max-sinogram-residual",
+            "1e-6",
+            "--json",
+        ]
+    )
+    assert small_code == 0
+    small_report = json.loads(capsys.readouterr().out)
+    assert small_report["results"][0]["null_space"]["null_space_hallucination"] is True
+    assert small_report["results"][0]["null_space"]["null_space_energy_fraction"] == pytest.approx(1.0, abs=1e-12)
+
+    # 3. Flat 1D .npy reconstruction uses 2D spatial SSIM matching 2D input
+    x_ref = np.zeros((n, n), dtype=np.float64)
+    x_ref[:, : n // 2] = 1.0
+    x_shifted = x_ref + 0.2
+    y_ref = A @ x_ref.ravel()
+
+    flat_path = tmp_path / "flat_recon.npy"
+    sino_path = tmp_path / "ref_sino.npy"
+    ref_path = tmp_path / "ref_2d.npy"
+    np.save(flat_path, x_shifted.ravel())
+    np.save(sino_path, y_ref)
+    np.save(ref_path, x_ref)
+
+    consistency_audit.main(
+        [
+            "--reconstruction",
+            str(flat_path),
+            "--sinogram",
+            str(sino_path),
+            "--reference",
+            str(ref_path),
+            "--max-sinogram-residual",
+            "1.0",
+            "--json",
+        ]
+    )
+    flat_payload = json.loads(capsys.readouterr().out)
+    expected_ssim = consistency_audit.compute_ssim(x_shifted, x_ref)
+    assert flat_payload["results"][0]["ssim"] == pytest.approx(expected_ssim, abs=1e-12)
