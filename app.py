@@ -17,6 +17,7 @@ from PIL import Image
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from consistency_audit import audit_reconstruction, build_operator_subspace
 from sparse_tomography import (
     build_radon_matrix,
     evaluate_method,
@@ -99,14 +100,35 @@ def run_interactive(n_angles: int, defect_contrast: float, noise_std: float) -> 
     buf.seek(0)
     image = Image.open(buf).copy()
 
-    lines = [
-        "| Method | PSNR (dB) | Defect recovery | Relative sinogram residual | Physics gate |",
-        "| :--- | ---: | ---: | ---: | :--- |",
+    subspace = build_operator_subspace(A)
+    reconstructions = [rec_fbp, rec_learned, rec_tv, rec_gated]
+    audits = [
+        audit_reconstruction(
+            m.name,
+            rec,
+            y,
+            A,
+            max_sinogram_residual=gate_threshold,
+            x_ref=x_true,
+            subspace=subspace,
+        )
+        for m, rec in zip(metrics, reconstructions)
     ]
-    for m in metrics:
+
+    lines = [
+        "| Method | PSNR (dB) | Defect recovery | Rel sinogram residual | Max sinogram err | Null-space share | Physics gate |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+    ]
+    for m, audit in zip(metrics, audits):
+        null_share = (
+            f"{audit.null_space.null_space_energy_fraction * 100:.1f}%"
+            if audit.null_space is not None
+            else "n/a"
+        )
         lines.append(
             f"| {m.name} | {m.psnr_db:.2f} | {m.defect_recovery * 100:.1f}% | "
-            f"{m.measurement_residual_rel:.4f} | **{'PASS' if m.physics_gate_passed else 'FAIL'}** |"
+            f"{m.measurement_residual_rel:.4f} | {audit.sinogram_residual_max:.4f} | "
+            f"{null_share} | **{'PASS' if m.physics_gate_passed else 'FAIL'}** |"
         )
     return image, "\n".join(lines)
 

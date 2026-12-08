@@ -1,11 +1,20 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 from matplotlib.axes import Axes
 
+import consistency_audit
 import sparse_tomography
-from sparse_tomography import MethodMetrics, evaluate_method, format_panel_title, run_benchmark
+from sparse_tomography import (
+    MethodMetrics,
+    build_radon_matrix,
+    evaluate_method,
+    format_panel_title,
+    make_target_phantom_with_defect,
+    run_benchmark,
+)
 
 
 def test_physics_gate_catches_defect_erasure(tmp_path: Path) -> None:
@@ -103,3 +112,254 @@ def test_run_benchmark_panel_titles_follow_physics_gate_passed(
     assert recorded_titles[2].startswith("Learned prior\n") and recorded_titles[2].endswith("(PASS)")
     assert recorded_titles[3].startswith("TV inversion\n") and recorded_titles[3].endswith("(FAIL)")
     assert recorded_titles[4].startswith("Learned + gate\n") and recorded_titles[4].endswith("(FAIL)")
+
+
+def test_audit_exact_zero_residual_ground_truth_passes() -> None:
+    A = build_radon_matrix(n=32, n_angles=12)
+    x_true, _ = make_target_phantom_with_defect(n=32)
+    y_clean = A @ x_true.ravel()
+
+    result = consistency_audit.audit_reconstruction(
+        "ground_truth",
+        x_true,
+        y_clean,
+        A,
+        max_sinogram_residual=1e-12,
+        x_ref=x_true,
+    )
+    assert result.sinogram_residual_l2 == pytest.approx(0.0, abs=1e-14)
+    assert result.sinogram_residual_rel == pytest.approx(0.0, abs=1e-14)
+    assert result.sinogram_residual_max == pytest.approx(0.0, abs=1e-14)
+    assert not result.data_consistency_violation
+    assert not result.image_metrics_hide_violation
+    assert result.psnr_db == pytest.approx(120.0)
+    assert result.ssim == pytest.approx(1.0)
+    assert result.rmse == pytest.approx(0.0)
+    assert result.status == "PASS"
+    assert result.null_space is not None
+    assert result.null_space.delta_image_l2 == pytest.approx(0.0)
+    assert not result.null_space.null_space_hallucination
+
+
+def test_oversmoothed_reconstruction_flagged_and_cli_exits_nonzero(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = consistency_audit.main(
+        ["--demo", "--case", "oversmoothed", "--max-sinogram-residual", "0.025", "--json"]
+    )
+    assert exit_code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is False
+    assert len(payload["results"]) == 1
+    rec = payload["results"][0]
+    assert rec["name"] == "oversmoothed"
+    assert rec["psnr_db"] >= 22.0
+    assert rec["sinogram_residual_rel"] > 0.025
+    assert rec["data_consistency_violation"] is True
+    assert rec["image_metrics_hide_violation"] is True
+    assert rec["status"] == "FAIL_DATA_CONSISTENCY"
+
+    gt_code = consistency_audit.main(
+        [
+            "--demo",
+            "--case",
+            "ground_truth",
+            "--noise-std",
+            "0.0",
+            "--max-sinogram-residual",
+            "1e-6",
+            "--json",
+        ]
+    )
+    assert gt_code == 0
+    gt_payload = json.loads(capsys.readouterr().out)
+    assert gt_payload["passed"] is True
+    assert gt_payload["results"][0]["sinogram_residual_rel"] == pytest.approx(0.0, abs=1e-14)
+    assert gt_payload["results"][0]["status"] == "PASS"
+
+
+def test_null_space_diagnostic_separates_range_and_null_space_energy() -> None:
+    n = 24
+    A = build_radon_matrix(n=n, n_angles=8)
+    subspace = consistency_audit.build_operator_subspace(A)
+    x_true, _ = make_target_phantom_with_defect(n=n)
+    y_clean = A @ x_true.ravel()
+    assert subspace.null_dim > 0
+
+    # Pure null-space artifact: zero sinogram residual change, 100% energy in ker(A)
+    x_null = consistency_audit.make_null_space_hallucination(x_true, subspace, relative_l2=0.25)
+    null_res = consistency_audit.audit_reconstruction(
+        "pure_null",
+        x_null,
+        y_clean,
+        A,
+        max_sinogram_residual=1e-6,
+        x_ref=x_true,
+        subspace=subspace,
+    )
+    assert not null_res.data_consistency_violation
+    assert null_res.sinogram_residual_rel < 1e-12
+    assert null_res.status == "WARN_NULL_SPACE_HALLUCINATION"
+    assert null_res.null_space is not None
+    assert null_res.null_space.null_space_hallucination is True
+    assert null_res.null_space.measured_energy_fraction == pytest.approx(0.0, abs=1e-12)
+    assert null_res.null_space.null_space_energy_fraction == pytest.approx(1.0, abs=1e-12)
+    assert null_res.null_space.projection_visibility < 1e-12
+
+    # Pure measured-space perturbation along top right singular vector: 100% energy in row(A)
+    unit_meas = subspace.row_basis[:, 0]
+    scale = 0.25 * float(np.linalg.norm(x_true))
+    x_meas = x_true + (scale * unit_meas).reshape(n, n)
+    meas_res = consistency_audit.audit_reconstruction(
+        "pure_measured",
+        x_meas,
+        y_clean,
+        A,
+        max_sinogram_residual=1e-3,
+        x_ref=x_true,
+        subspace=subspace,
+    )
+    assert meas_res.data_consistency_violation is True
+    assert meas_res.status == "FAIL_DATA_CONSISTENCY"
+    assert meas_res.null_space is not None
+    assert meas_res.null_space.null_space_hallucination is False
+    assert meas_res.null_space.measured_energy_fraction == pytest.approx(1.0, abs=1e-12)
+    assert meas_res.null_space.null_space_energy_fraction == pytest.approx(0.0, abs=1e-12)
+    assert meas_res.null_space.projection_visibility == pytest.approx(1.0, abs=1e-12)
+
+    # Exact orthogonal 36% measured / 64% null-space mixture
+    raw_null = (x_null - x_true).ravel()
+    unit_null = raw_null / float(np.linalg.norm(raw_null))
+    x_mix = x_true + (scale * (0.6 * unit_meas + 0.8 * unit_null)).reshape(n, n)
+    mix_res = consistency_audit.audit_reconstruction(
+        "mixed",
+        x_mix,
+        y_clean,
+        A,
+        max_sinogram_residual=1e-3,
+        x_ref=x_true,
+        subspace=subspace,
+    )
+    assert mix_res.null_space is not None
+    assert mix_res.null_space.measured_energy_fraction == pytest.approx(0.36, abs=1e-12)
+    assert mix_res.null_space.null_space_energy_fraction == pytest.approx(0.64, abs=1e-12)
+    assert (
+        mix_res.null_space.measured_energy_fraction + mix_res.null_space.null_space_energy_fraction
+        == pytest.approx(1.0, abs=1e-12)
+    )
+
+
+def test_cli_json_file_audit_and_threshold_validation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    n = 16
+    n_angles = 6
+    A = build_radon_matrix(n=n, n_angles=n_angles)
+    x_true, _ = make_target_phantom_with_defect(n=n)
+    y_clean = A @ x_true.ravel()
+
+    x_path = tmp_path / "recon.npy"
+    y_path = tmp_path / "sino.npy"
+    ref_path = tmp_path / "ref.npy"
+    np.save(x_path, x_true)
+    np.save(y_path, y_clean)
+    np.save(ref_path, x_true)
+
+    code_ok = consistency_audit.main(
+        [
+            "--reconstruction",
+            str(x_path),
+            "--sinogram",
+            str(y_path),
+            "--reference",
+            str(ref_path),
+            "--max-sinogram-residual",
+            "0.01",
+            "--json",
+        ]
+    )
+    assert code_ok == 0
+    file_report = json.loads(capsys.readouterr().out)
+    assert file_report["grid"] == "16x16"
+    assert file_report["angles"] == 6
+    assert file_report["passed"] is True
+    assert file_report["results"][0]["sinogram_residual_rel"] == pytest.approx(0.0, abs=1e-14)
+
+    # Hallucination flag fails CLI only when --fail-on-hallucination is enabled
+    code_warn = consistency_audit.main(
+        [
+            "--demo",
+            "--case",
+            "null_space_hallucination",
+            "--n",
+            "16",
+            "--angles",
+            "6",
+            "--noise-std",
+            "0.0",
+            "--max-sinogram-residual",
+            "1e-6",
+            "--json",
+        ]
+    )
+    assert code_warn == 0
+    _ = capsys.readouterr()
+
+    code_fail_halluc = consistency_audit.main(
+        [
+            "--demo",
+            "--case",
+            "null_space_hallucination",
+            "--n",
+            "16",
+            "--angles",
+            "6",
+            "--noise-std",
+            "0.0",
+            "--max-sinogram-residual",
+            "1e-6",
+            "--fail-on-hallucination",
+            "--json",
+        ]
+    )
+    assert code_fail_halluc == 1
+    _ = capsys.readouterr()
+
+    # Threshold and input validation
+    with pytest.raises(ValueError, match="max_sinogram_residual"):
+        consistency_audit.audit_reconstruction("bad", x_true, y_clean, A, max_sinogram_residual=-0.1)
+    with pytest.raises(ValueError, match="max_sinogram_residual"):
+        consistency_audit.audit_reconstruction("bad", x_true, y_clean, A, max_sinogram_residual=float("nan"))
+    with pytest.raises(ValueError, match="non-zero"):
+        consistency_audit.audit_reconstruction("bad", x_true, np.zeros_like(y_clean), A)
+
+    with pytest.raises(SystemExit) as exc_neg:
+        consistency_audit.main(["--demo", "--max-sinogram-residual", "-0.05"])
+    assert exc_neg.value.code == 2
+
+    with pytest.raises(SystemExit) as exc_missing:
+        consistency_audit.main(["--reconstruction", str(x_path)])
+    assert exc_missing.value.code == 2
+
+
+def test_audit_without_reference_only_checks_forward_model() -> None:
+    A = build_radon_matrix(n=16, n_angles=6)
+    x_true, _ = make_target_phantom_with_defect(n=16)
+    y_clean = A @ x_true.ravel()
+    perturbed = x_true * 0.8
+
+    result = consistency_audit.audit_reconstruction(
+        "no_ref",
+        perturbed,
+        y_clean,
+        A,
+        max_sinogram_residual=0.05,
+        x_ref=None,
+    )
+    assert result.psnr_db is None
+    assert result.ssim is None
+    assert result.rmse is None
+    assert result.null_space is None
+    assert result.image_metrics_hide_violation is False
+    assert result.sinogram_residual_rel == pytest.approx(0.2, abs=1e-12)
+    assert result.data_consistency_violation is True
+    assert result.status == "FAIL_DATA_CONSISTENCY"

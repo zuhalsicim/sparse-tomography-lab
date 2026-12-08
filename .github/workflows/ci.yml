@@ -20,8 +20,8 @@ jobs:
           pip install vulture ruff pylint==3.3.7
           vulture
           ruff check
-          pylint --disable=all --enable=duplicate-code --fail-on=R0801 --min-similarity-lines=8 sparse_tomography.py
-          python - sparse_tomography.py <<'PY'
+          pylint --disable=all --enable=duplicate-code --fail-on=R0801 --min-similarity-lines=8 sparse_tomography.py consistency_audit.py
+          python - sparse_tomography.py consistency_audit.py <<'PY'
           import ast
           import io
           import sys
@@ -89,4 +89,4 @@ jobs:
           sys.exit(1 if found else 0)
           PY
       - name: Run benchmark and test suite
-        run: python sparse_tomography.py && pytest -q
+        run: python sparse_tomography.py && python consistency_audit.py --demo --case tv_physics_gated --json && pytest -q
