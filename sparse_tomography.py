@@ -246,6 +246,15 @@ def evaluate_method(
     )
 
 
+def format_panel_title(label: str, metrics: MethodMetrics, *, include_gate: bool = True) -> str:
+    """Format a comparison figure panel title from metrics and gate status."""
+    title = f"{label}\nPSNR {metrics.psnr_db} dB\nres {metrics.measurement_residual_rel:.3f}"
+    if include_gate:
+        status = "PASS" if metrics.physics_gate_passed else "FAIL"
+        title = f"{title} ({status})"
+    return title
+
+
 def run_benchmark(out_dir: Path) -> list[MethodMetrics]:
     n = 32
     n_angles = 12
@@ -296,10 +305,10 @@ def run_benchmark(out_dir: Path) -> list[MethodMetrics]:
     fig, axes = plt.subplots(1, 5, figsize=(16, 3.4), dpi=160)
     panels = [
         ("Ground truth\n(with micro-defect)", x_true),
-        (f"FBP\nPSNR {metrics[0].psnr_db} dB\nres {metrics[0].measurement_residual_rel:.3f}", rec_fbp),
-        (f"Learned prior\nPSNR {metrics[1].psnr_db} dB\nres {metrics[1].measurement_residual_rel:.3f} (FAIL)", rec_learned),
-        (f"TV inversion\nPSNR {metrics[2].psnr_db} dB\nres {metrics[2].measurement_residual_rel:.3f} (PASS)", rec_tv),
-        (f"Learned + gate\nPSNR {metrics[3].psnr_db} dB\nres {metrics[3].measurement_residual_rel:.3f} (PASS)", rec_gated),
+        (format_panel_title("FBP", metrics[0], include_gate=False), rec_fbp),
+        (format_panel_title("Learned prior", metrics[1]), rec_learned),
+        (format_panel_title("TV inversion", metrics[2]), rec_tv),
+        (format_panel_title("Learned + gate", metrics[3]), rec_gated),
     ]
     for ax, (title, img) in zip(axes, panels):
         ax.imshow(img, cmap="inferno", vmin=0.0, vmax=1.05)
