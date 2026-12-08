@@ -1,3 +1,11 @@
+[project]
+name = "sparse-tomography-lab"
+version = "1.1.0"
+description = "Sparse-angle 2D tomography benchmark with forward-model sinogram data-consistency and null-space hallucination audits."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+
 [tool.ruff]
 line-length = 120
 extend-exclude = [".venv"]
@@ -7,5 +15,5 @@ select = ["ARG", "BLE"]
 
 [tool.vulture]
 min_confidence = 60
-paths = ["sparse_tomography.py"]
+paths = ["sparse_tomography.py", "consistency_audit.py"]
 exclude = [".venv"]
