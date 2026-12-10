@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this sparse-angle tomography benchmark or forward-model gate, please cite it using the metadata below."
+title: "sparse-tomography-lab: Sparse-Angle Tomography Inverse-Problem Lab with Forward-Model Residual Gate"
+type: software
+authors:
+  - family-names: Karadavut
+    given-names: Zuhal
+    orcid: "https://orcid.org/0009-0008-0228-3282"
+doi: 10.5281/zenodo.24948707
+version: 1.1.0
+date-released: "2026-12-07"
+license: Apache-2.0
+repository-code: "https://github.com/zuhalsicim/sparse-tomography-lab"
+url: "https://huggingface.co/spaces/ZuhalSicim/sparse-tomography-lab"
+keywords:
+  - tomography
+  - inverse-problems
+  - computational-imaging
+  - radon-transform
