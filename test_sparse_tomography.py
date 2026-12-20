@@ -466,3 +466,19 @@ def test_blank_reference_small_grid_and_flat_file_ssim(
     flat_payload = json.loads(capsys.readouterr().out)
     expected_ssim = consistency_audit.compute_ssim(x_shifted, x_ref)
     assert flat_payload["results"][0]["ssim"] == pytest.approx(expected_ssim, abs=1e-12)
+
+
+def test_evaluate_method_handles_nan_and_zero_sinogram_fail_closed() -> None:
+    n = 8
+    A = build_radon_matrix(n=n, n_angles=4)
+    x_true, defect = make_target_phantom_with_defect(n=n)
+    y = A @ x_true.ravel()
+
+    x_nan = x_true.copy()
+    x_nan[0, 0] = np.nan
+    nan_metrics = evaluate_method("nan_recon", x_nan, x_true, defect, A, y, 0.05)
+    assert nan_metrics.physics_gate_passed is False
+
+    zero_sino_bad = evaluate_method("zero_sino", x_true, x_true, defect, A, np.zeros_like(y), 0.05)
+    assert zero_sino_bad.physics_gate_passed is False
+    assert np.isinf(zero_sino_bad.measurement_residual_rel)

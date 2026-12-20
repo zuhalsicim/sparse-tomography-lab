@@ -247,6 +247,15 @@ def evaluate_method(
     y: np.ndarray,
     gate_threshold: float,
 ) -> MethodMetrics:
+    if not (np.all(np.isfinite(x_hat)) and np.all(np.isfinite(y))):
+        return MethodMetrics(
+            name=name,
+            psnr_db=float("-inf"),
+            defect_recovery=float("nan"),
+            measurement_residual_rel=float("inf"),
+            physics_gate_passed=False,
+        )
+
     mse = float(np.mean((x_hat - x_true) ** 2))
     psnr = float(10.0 * np.log10(1.0 / max(mse, 1e-12)))
 
@@ -257,13 +266,15 @@ def evaluate_method(
     ring_mean = float(x_hat[ring].mean()) if np.any(ring) else 0.0
     defect_recovery = (rec_defect_val - ring_mean) / max(true_defect_val, 1e-8)
 
-    rel_res = float(np.linalg.norm(A @ x_hat.ravel() - y) / np.linalg.norm(y))
+    res_norm = float(np.linalg.norm(A @ x_hat.ravel() - y))
+    y_norm = float(np.linalg.norm(y))
+    rel_res = (0.0 if res_norm == 0.0 else float("inf")) if y_norm == 0.0 else (res_norm / y_norm)
     return MethodMetrics(
         name=name,
         psnr_db=round(psnr, 2),
         defect_recovery=round(defect_recovery, 3),
-        measurement_residual_rel=round(rel_res, 4),
-        physics_gate_passed=(rel_res <= gate_threshold),
+        measurement_residual_rel=round(rel_res, 4) if np.isfinite(rel_res) else rel_res,
+        physics_gate_passed=bool(np.isfinite(rel_res) and rel_res <= gate_threshold),
     )
 
 
@@ -320,7 +331,7 @@ def run_benchmark(out_dir: Path) -> list[MethodMetrics]:
         "physics_gate_threshold": round(gate_threshold, 4),
         "methods": [asdict(m) for m in metrics],
     }
-    (out_dir / "results.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (out_dir / "results.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     # 5-panel comparison figure
     fig, axes = plt.subplots(1, 5, figsize=(16, 3.4), dpi=160)
