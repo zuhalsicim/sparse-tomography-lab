@@ -1,3 +1,5 @@
+> **Archived note:** Active development moved into [physdeck v1.1.0](https://github.com/zuhalsicim/physdeck) (sparse-angle Radon tomography simulation) and [invaria v1.1.0](https://github.com/zuhalsicim/invaria) (`bio.morozov_tomography`).
+
 ---
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24948707.svg)](https://doi.org/10.5281/zenodo.24948707)
